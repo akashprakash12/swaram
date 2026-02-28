@@ -40,3 +40,16 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# Python environments and caches
+.venv/
+.venv311/
+__pycache__/
+*.pyo
+
+# Sign language module generated data
+sign_language_module/raw_data_new/
+sign_language_module/keypoint_data_new/
+sign_language_module/augmented_data_new/
+sign_language_module/testing/
+sign_language_module/augmented_testing/

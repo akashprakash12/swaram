@@ -1,0 +1,30 @@
+{
+  "expo": {
+    "name": "Offline Sign Voice",
+    "slug": "offline-sign-voice",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "android": {
+      "permissions": [
+        "CAMERA",
+        "RECORD_AUDIO"
+      ],
+      "package": "com.offline.signvoice"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "This app uses the camera to read sign language.",
+        "NSMicrophoneUsageDescription": "Audio permissions are used for offline voice playback."
+      }
+    },
+    "plugins": [
+      "expo-camera",
+      "expo-asset"
+    ]
+  }
+}
