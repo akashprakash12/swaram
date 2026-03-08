@@ -12,7 +12,11 @@
       "backgroundColor": "#ffffff"
     },
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "We need camera access to detect sign language landmarks in real time."
+      },
+      "bundleIdentifier": "com.akash-pr.mobileapp"
     },
     "android": {
       "adaptiveIcon": {
@@ -22,13 +26,23 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.akash_pr.mobileapp"
+      "package": "com.akash_pr.mobileapp",
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
     },
     "plugins": [
-      "expo-asset"
+      "expo-asset",
+      [
+        "react-native-vision-camera",
+        {
+          "cameraPermissionText": "We need camera access to detect sign language landmarks in real time.",
+          "enableFrameProcessors": true
+        }
+      ]
     ]
   }
 }

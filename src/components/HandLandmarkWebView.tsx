@@ -1,14 +1,7 @@
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView } from 'react-native-webview';
-
-export type HandLandmarkMessage = {
-  left: number[];
-  right: number[];
-  pose: number[];
-  detectedHands: number;
-  fps?: number;
-};
+import { HandLandmarkMessage } from '../types/landmarks';
 
 type HandLandmarkWebViewProps = {
   onLandmarks?: (payload: HandLandmarkMessage) => void;
@@ -64,14 +57,14 @@ const HAND_LANDMARK_HTML = `
 
     <script>
       const LOW_END_MODE = true;
-      const TARGET_FPS = LOW_END_MODE ? 8 : 15;
+      const TARGET_FPS = LOW_END_MODE ? 15 : 20;
       const FRAME_INTERVAL_MS = 1000 / TARGET_FPS;
-      const DRAW_CONNECTIONS = true;
+      const DRAW_CONNECTIONS = false;
       const DRAW_LANDMARKS = true;
       const DRAW_UPPER_BODY_POSE = true;
       const MAX_HANDS = 2;
-      const POSE_EVERY_N_FRAMES = LOW_END_MODE ? 2 : 1;
-      const POST_EVERY_N_FRAMES = LOW_END_MODE ? 2 : 1;
+      const POSE_EVERY_N_FRAMES = LOW_END_MODE ? 2 : 2;
+      const POST_EVERY_N_FRAMES = 1;
       const UPPER_BODY_POSE_INDEXES = [0, 11, 12, 13, 14, 15, 16, 23, 24];
       const FACE_POSE_INDEXES = [1, 2, 3, 4, 5, 6, 9, 10];
       const FACE_POSE_CONNECTIONS = [
@@ -95,6 +88,11 @@ const HAND_LANDMARK_HTML = `
       let latestPose = new Array(99).fill(0);
       let latestPoseLandmarks = [];
       let smoothFps = 0;
+      let processingFrame = false;
+      let poseProcessing = false;
+      let previousTickTime = 0;
+      let lastPoseFrameCounter = 0;
+      let latestPoseVisible = 0;
 
       function drawUpperBodyPose(landmarks) {
         if (!DRAW_UPPER_BODY_POSE || !landmarks || landmarks.length === 0) {
@@ -203,16 +201,19 @@ const HAND_LANDMARK_HTML = `
             right,
             pose: latestPose,
             detectedHands: landmarksList.length,
-            fps: Number(smoothFps.toFixed(1))
+            fps: Number(smoothFps.toFixed(1)),
+            timestamp: Date.now(),
+            poseFrameAge: Math.max(0, frameCounter - lastPoseFrameCounter),
+            poseVisible: latestPoseVisible
           }));
         }
 
         drawUpperBodyPose(latestPoseLandmarks);
 
         if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
-          statusEl.textContent = 'Hands detected: ' + results.multiHandLandmarks.length + (latestPoseLandmarks.length ? ' | Pose ✓' : ' | Pose ✗') + ' | FPS: ' + smoothFps.toFixed(1);
+          statusEl.textContent = 'Hands: ' + results.multiHandLandmarks.length + (latestPoseLandmarks.length ? ' | Pose ✓' : ' | Pose ✗') + ' | FPS: ' + smoothFps.toFixed(1) + ' | PoseAge: ' + Math.max(0, frameCounter - lastPoseFrameCounter);
         } else {
-          statusEl.textContent = (latestPoseLandmarks.length ? 'Show your hand in front of camera | Pose ✓' : 'Show your hand in front of camera | Pose ✗') + ' | FPS: ' + smoothFps.toFixed(1);
+          statusEl.textContent = (latestPoseLandmarks.length ? 'Show your hand | Pose ✓' : 'Show your hand | Pose ✗') + ' | FPS: ' + smoothFps.toFixed(1) + ' | PoseAge: ' + Math.max(0, frameCounter - lastPoseFrameCounter);
         }
 
         for (const landmarks of results.multiHandLandmarks || []) {
@@ -238,6 +239,7 @@ const HAND_LANDMARK_HTML = `
       function onPoseResults(results) {
         const poseOut = new Array(99).fill(0);
         const pts = results.poseLandmarks || [];
+        let visibleCount = 0;
         latestPoseLandmarks = pts;
         if (pts.length > 0) {
           let offset = 0;
@@ -245,9 +247,14 @@ const HAND_LANDMARK_HTML = `
             poseOut[offset] = pts[i].x;
             poseOut[offset + 1] = pts[i].y;
             poseOut[offset + 2] = pts[i].z;
+            if ((pts[i].visibility ?? 1) > 0.35) {
+              visibleCount += 1;
+            }
             offset += 3;
           }
         }
+        latestPoseVisible = visibleCount;
+        lastPoseFrameCounter = frameCounter;
         latestPose = poseOut;
       }
 
@@ -276,15 +283,15 @@ const HAND_LANDMARK_HTML = `
         hands.setOptions({
           maxNumHands: MAX_HANDS,
           modelComplexity: 0,
-          minDetectionConfidence: LOW_END_MODE ? 0.45 : 0.5,
-          minTrackingConfidence: LOW_END_MODE ? 0.45 : 0.5
+          minDetectionConfidence: 0.5,
+          minTrackingConfidence: 0.6
         });
 
         pose.setOptions({
           modelComplexity: 0,
           smoothLandmarks: true,
-          minDetectionConfidence: LOW_END_MODE ? 0.45 : 0.5,
-          minTrackingConfidence: LOW_END_MODE ? 0.45 : 0.5
+          minDetectionConfidence: 0.5,
+          minTrackingConfidence: 0.5
         });
 
         hands.onResults(onHandsResults);
@@ -335,19 +342,37 @@ const HAND_LANDMARK_HTML = `
           fitCanvas();
           setStatus('Hand landmark detection started');
 
-          const processFrame = async () => {
+          const processFrame = () => {
             const now = performance.now();
-            if (hands && video.readyState >= 2 && now - lastProcessTime >= FRAME_INTERVAL_MS) {
-              if (lastProcessTime > 0) {
-                const instantFps = 1000 / Math.max(now - lastProcessTime, 1);
-                smoothFps = smoothFps === 0 ? instantFps : (smoothFps * 0.85 + instantFps * 0.15);
+            if (hands && video.readyState >= 2 && !processingFrame && now - lastProcessTime >= FRAME_INTERVAL_MS) {
+              if (previousTickTime > 0) {
+                const instantFps = 1000 / Math.max(now - previousTickTime, 1);
+                smoothFps = smoothFps === 0 ? instantFps : smoothFps * 0.85 + instantFps * 0.15;
               }
+              previousTickTime = now;
               lastProcessTime = now;
               frameCounter += 1;
-              if (pose && frameCounter % POSE_EVERY_N_FRAMES === 0) {
-                await pose.send({ image: video });
+              processingFrame = true;
+
+              const shouldRunPose = !!pose && !poseProcessing && frameCounter % POSE_EVERY_N_FRAMES === 0;
+              if (shouldRunPose && pose) {
+                poseProcessing = true;
+                pose.send({ image: video })
+                  .catch(() => {
+                    // Ignore frame-level processing errors.
+                  })
+                  .finally(() => {
+                    poseProcessing = false;
+                  });
               }
-              await hands.send({ image: video });
+
+              hands.send({ image: video })
+                .catch(() => {
+                  // Ignore frame-level processing errors.
+                })
+                .finally(() => {
+                  processingFrame = false;
+                });
             }
             requestAnimationFrame(processFrame);
           };
@@ -387,6 +412,9 @@ export default function HandLandmarkWebView({ onLandmarks }: HandLandmarkWebView
                 pose: Array.isArray(parsed.pose) ? parsed.pose : [],
                 detectedHands: Number(parsed.detectedHands || 0),
                 fps: typeof parsed.fps === 'number' ? parsed.fps : undefined,
+                timestamp: typeof parsed.timestamp === 'number' ? parsed.timestamp : undefined,
+                poseFrameAge: typeof parsed.poseFrameAge === 'number' ? parsed.poseFrameAge : undefined,
+                poseVisible: typeof parsed.poseVisible === 'number' ? parsed.poseVisible : undefined,
               });
             }
           } catch {

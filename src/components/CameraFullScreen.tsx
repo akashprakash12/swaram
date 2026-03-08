@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import HandLandmarkWebView, { HandLandmarkMessage } from './HandLandmarkWebView';
+import { HandLandmarkMessage } from '../types/landmarks';
+import HandLandmarkWebView from './HandLandmarkWebView';
+import NativeLandmarkCamera from './NativeLandmarkCamera';
 
 type CameraFullScreenProps = {
   visible: boolean;
@@ -24,6 +26,9 @@ type CameraFullScreenProps = {
   sequenceLength: number;
   lastConfidence: number | null;
   webviewFps: number | null;
+  callbackFps: number | null;
+  poseFrameAge: number | null;
+  poseVisibleCount: number | null;
   inferenceError?: string;
 };
 
@@ -47,6 +52,9 @@ export default function CameraFullScreen({
   sequenceLength,
   lastConfidence,
   webviewFps,
+  callbackFps,
+  poseFrameAge,
+  poseVisibleCount,
   inferenceError,
 }: CameraFullScreenProps) {
   const [isPanelExpanded, setIsPanelExpanded] = useState(false);
@@ -59,7 +67,10 @@ export default function CameraFullScreen({
             <Text style={styles.closeText}>Close</Text>
           </TouchableOpacity>
         </View>
-        <HandLandmarkWebView onLandmarks={onLandmarks} />
+        <NativeLandmarkCamera
+          onLandmarks={onLandmarks}
+          fallback={<HandLandmarkWebView onLandmarks={onLandmarks} />}
+        />
 
         <View style={styles.panelShell}>
           <TouchableOpacity
@@ -74,8 +85,11 @@ export default function CameraFullScreen({
           {isPanelExpanded ? (
             <>
               <Text style={styles.meta}>Model: {modelStatus}</Text>
-              <Text style={styles.meta}>WebView camera: ✅ active</Text>
+              <Text style={styles.meta}>Camera pipeline: native or fallback</Text>
               <Text style={styles.meta}>WebView FPS: {webviewFps !== null ? webviewFps.toFixed(1) : '-'}</Text>
+              <Text style={styles.meta}>Callback FPS: {callbackFps !== null ? callbackFps.toFixed(1) : '-'}</Text>
+              <Text style={styles.meta}>Pose frame age: {poseFrameAge !== null ? poseFrameAge : '-'}</Text>
+              <Text style={styles.meta}>Pose visible landmarks: {poseVisibleCount !== null ? poseVisibleCount : '-'}</Text>
               <Text style={styles.meta}>Detected hands: {detectedHands}</Text>
               <Text style={styles.meta}>Left hand points: {leftPoints}/63</Text>
               <Text style={styles.meta}>Right hand points: {rightPoints}/63</Text>

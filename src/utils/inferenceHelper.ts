@@ -26,10 +26,25 @@ const LABELS = labelsData as string[];
  */
 export function applyScaler(flat: Float32Array): Float32Array {
   const out = new Float32Array(flat.length);
+  const mean = SCALER.mean;
+  const scale = SCALER.scale;
   for (let i = 0; i < flat.length; i++) {
     const featIdx = i % N_FEATURES;
-    out[i] = (flat[i] - SCALER.mean[featIdx]) / SCALER.scale[featIdx];
+    out[i] = (flat[i] - mean[featIdx]) / scale[featIdx];
   }
+  return out;
+}
+
+export function applyScalerTo(flat: Float32Array, out: Float32Array): Float32Array {
+  const mean = SCALER.mean;
+  const scale = SCALER.scale;
+  const n = Math.min(flat.length, out.length);
+
+  for (let i = 0; i < n; i += 1) {
+    const featIdx = i % N_FEATURES;
+    out[i] = (flat[i] - mean[featIdx]) / scale[featIdx];
+  }
+
   return out;
 }
 
@@ -40,24 +55,22 @@ export function applyScaler(flat: Float32Array): Float32Array {
  */
 export function normalizeHand(hand: Float32Array): Float32Array {
   // hand: 21 landmarks × 3 = 63 floats [x0,y0,z0, x1,y1,z1, ...]
-  const pts = Array.from({ length: 21 }, (_, i) => ({
-    x: hand[i * 3],
-    y: hand[i * 3 + 1],
-    z: hand[i * 3 + 2],
-  }));
+  const wristX = hand[0] ?? 0;
+  const wristY = hand[1] ?? 0;
+  const wristZ = hand[2] ?? 0;
 
-  const wrist = { ...pts[0] };
-  for (const p of pts) { p.x -= wrist.x; p.y -= wrist.y; p.z -= wrist.z; }
-
-  const p9    = pts[9];
-  const scale = Math.sqrt(p9.x * p9.x + p9.y * p9.y + p9.z * p9.z);
+  const p9x = (hand[27] ?? 0) - wristX;
+  const p9y = (hand[28] ?? 0) - wristY;
+  const p9z = (hand[29] ?? 0) - wristZ;
+  const scale = Math.sqrt(p9x * p9x + p9y * p9y + p9z * p9z);
 
   const out = new Float32Array(63);
   if (scale > 1e-6) {
-    for (let i = 0; i < 21; i++) {
-      out[i * 3]     = pts[i].x / scale;
-      out[i * 3 + 1] = pts[i].y / scale;
-      out[i * 3 + 2] = pts[i].z / scale;
+    for (let i = 0; i < 21; i += 1) {
+      const base = i * 3;
+      out[base] = ((hand[base] ?? 0) - wristX) / scale;
+      out[base + 1] = ((hand[base + 1] ?? 0) - wristY) / scale;
+      out[base + 2] = ((hand[base + 2] ?? 0) - wristZ) / scale;
     }
   }
   return out;
@@ -69,29 +82,31 @@ export function normalizeHand(hand: Float32Array): Float32Array {
  */
 export function normalizePose(pose: Float32Array): Float32Array {
   // pose: 33 landmarks × 3 = 99 floats
-  const pts = Array.from({ length: 33 }, (_, i) => ({
-    x: pose[i * 3],
-    y: pose[i * 3 + 1],
-    z: pose[i * 3 + 2],
-  }));
+  const lBase = 33;
+  const rBase = 36;
+  const lShX = pose[lBase] ?? 0;
+  const lShY = pose[lBase + 1] ?? 0;
+  const lShZ = pose[lBase + 2] ?? 0;
+  const rShX = pose[rBase] ?? 0;
+  const rShY = pose[rBase + 1] ?? 0;
+  const rShZ = pose[rBase + 2] ?? 0;
 
-  const lSh = pts[11];
-  const rSh = pts[12];
-  const mid = { x: (lSh.x + rSh.x) / 2, y: (lSh.y + rSh.y) / 2, z: (lSh.z + rSh.z) / 2 };
+  const midX = (lShX + rShX) / 2;
+  const midY = (lShY + rShY) / 2;
+  const midZ = (lShZ + rShZ) / 2;
 
-  for (const p of pts) { p.x -= mid.x; p.y -= mid.y; p.z -= mid.z; }
-
-  const dx    = lSh.x - rSh.x;
-  const dy    = lSh.y - rSh.y;
-  const dz    = lSh.z - rSh.z;
+  const dx = lShX - rShX;
+  const dy = lShY - rShY;
+  const dz = lShZ - rShZ;
   const width = Math.sqrt(dx * dx + dy * dy + dz * dz);
 
   const out = new Float32Array(99);
   if (width > 1e-6) {
-    for (let i = 0; i < 33; i++) {
-      out[i * 3]     = pts[i].x / width;
-      out[i * 3 + 1] = pts[i].y / width;
-      out[i * 3 + 2] = pts[i].z / width;
+    for (let i = 0; i < 33; i += 1) {
+      const base = i * 3;
+      out[base] = ((pose[base] ?? 0) - midX) / width;
+      out[base + 1] = ((pose[base + 1] ?? 0) - midY) / width;
+      out[base + 2] = ((pose[base + 2] ?? 0) - midZ) / width;
     }
   }
   return out;

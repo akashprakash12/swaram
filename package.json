@@ -3,8 +3,17 @@
   "version": "1.0.0",
   "main": "index.ts",
   "scripts": {
+    "fix:metro-watch": "mkdir -p node_modules/react-native-fast-tflite/android/src/main/cpp/lib/headers/external",
+    "prestart": "npm run fix:metro-watch",
     "start": "expo start",
+    "preandroid": "npm run fix:metro-watch",
     "android": "expo run:android",
+    "android:build": "cd android && ./gradlew assembleDebug",
+    "android:install": "adb install -r android/app/build/outputs/apk/debug/app-debug.apk",
+    "android:launch": "adb shell am start -n com.akash_pr.mobileapp/.MainActivity",
+    "android:fast": "npm run android:install && npm run android:launch",
+    "prestart:devclient": "npm run fix:metro-watch",
+    "start:devclient": "expo start --dev-client",
     "ios": "expo run:ios",
     "web": "expo start --web"
   },
@@ -18,9 +27,12 @@
     "react": "19.2.0",
     "react-native": "0.83.2",
     "react-native-fast-tflite": "^2.0.0",
+    "react-native-mediapipe": "^0.6.0",
     "react-native-safe-area-context": "~5.6.2",
     "react-native-screens": "^4.24.0",
-    "react-native-webview": "13.16.0"
+    "react-native-vision-camera": "^4.7.3",
+    "react-native-webview": "13.16.0",
+    "react-native-worklets-core": "^1.6.3"
   },
   "devDependencies": {
     "@types/react": "~19.2.2",
