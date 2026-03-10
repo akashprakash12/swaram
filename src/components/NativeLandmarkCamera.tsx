@@ -4,6 +4,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { HandLandmarkMessage } from '../types/landmarks';
 
 type NativeLandmarkCameraProps = {
+  cameraFacing: 'front' | 'back';
   onLandmarks: (payload: HandLandmarkMessage) => void;
   fallback?: React.ReactNode;
 };
@@ -80,13 +81,15 @@ function loadNativeStack(): NativeLoadResult {
 
 function NativeLandmarkCameraRuntime({
   stack,
+  cameraFacing,
   onLandmarks,
 }: {
   stack: NativeStack;
+  cameraFacing: 'front' | 'back';
   onLandmarks: (payload: HandLandmarkMessage) => void;
 }) {
   const [permissionGranted, setPermissionGranted] = useState<boolean>(false);
-  const device = stack.useCameraDevice('front');
+  const device = stack.useCameraDevice(cameraFacing);
 
   useEffect(() => {
     let mounted = true;
@@ -176,7 +179,7 @@ function NativeLandmarkCameraRuntime({
     return (
       <View style={styles.centered}>
         <ActivityIndicator color="#FFFFFF" />
-        <Text style={styles.helpText}>Preparing front camera...</Text>
+        <Text style={styles.helpText}>Preparing {cameraFacing} camera...</Text>
       </View>
     );
   }
@@ -196,7 +199,7 @@ function NativeLandmarkCameraRuntime({
   );
 }
 
-export default function NativeLandmarkCamera({ onLandmarks, fallback }: NativeLandmarkCameraProps) {
+export default function NativeLandmarkCamera({ cameraFacing, onLandmarks, fallback }: NativeLandmarkCameraProps) {
   const nativeLoad = useMemo(() => loadNativeStack(), []);
   const stack = nativeLoad.stack;
 
@@ -216,7 +219,7 @@ export default function NativeLandmarkCamera({ onLandmarks, fallback }: NativeLa
     );
   }
 
-  return <NativeLandmarkCameraRuntime stack={stack} onLandmarks={onLandmarks} />;
+  return <NativeLandmarkCameraRuntime stack={stack} cameraFacing={cameraFacing} onLandmarks={onLandmarks} />;
 }
 
 const styles = StyleSheet.create({

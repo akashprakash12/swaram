@@ -5,9 +5,13 @@ import { HandLandmarkMessage } from '../types/landmarks';
 
 type HandLandmarkWebViewProps = {
   onLandmarks?: (payload: HandLandmarkMessage) => void;
+  cameraFacing?: 'front' | 'back';
 };
 
-const HAND_LANDMARK_HTML = `
+function buildHandLandmarkHtml(cameraFacing: 'front' | 'back') {
+  const facingMode = cameraFacing === 'back' ? 'environment' : 'user';
+
+  return `
 <!doctype html>
 <html>
   <head>
@@ -56,14 +60,24 @@ const HAND_LANDMARK_HTML = `
     </div>
 
     <script>
-      const LOW_END_MODE = true;
-      const TARGET_FPS = LOW_END_MODE ? 15 : 20;
+      const memoryGb = typeof navigator.deviceMemory === 'number' ? navigator.deviceMemory : 4;
+      const cores = typeof navigator.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : 4;
+      const longEdge = Math.max(window.innerWidth || 0, window.innerHeight || 0);
+      const isHighEndDevice = memoryGb >= 6 && cores >= 8 && longEdge >= 900;
+      const isLowEndDevice = memoryGb <= 3 || cores <= 4 || longEdge < 700;
+
+      const LOW_END_MODE = isLowEndDevice;
+      const HIGH_END_MODE = isHighEndDevice && !LOW_END_MODE;
+      const TARGET_FPS = HIGH_END_MODE ? 30 : LOW_END_MODE ? 15 : 24;
+      const VIDEO_WIDTH = HIGH_END_MODE ? 1280 : LOW_END_MODE ? 320 : 960;
+      const VIDEO_HEIGHT = HIGH_END_MODE ? 720 : LOW_END_MODE ? 240 : 540;
+      const VIDEO_MAX_FPS = HIGH_END_MODE ? 30 : LOW_END_MODE ? 15 : 24;
       const FRAME_INTERVAL_MS = 1000 / TARGET_FPS;
       const DRAW_CONNECTIONS = false;
       const DRAW_LANDMARKS = true;
       const DRAW_UPPER_BODY_POSE = true;
       const MAX_HANDS = 2;
-      const POSE_EVERY_N_FRAMES = LOW_END_MODE ? 2 : 2;
+      const POSE_EVERY_N_FRAMES = LOW_END_MODE ? 2 : 1;
       const POST_EVERY_N_FRAMES = 1;
       const UPPER_BODY_POSE_INDEXES = [0, 11, 12, 13, 14, 15, 16, 23, 24];
       const FACE_POSE_INDEXES = [1, 2, 3, 4, 5, 6, 9, 10];
@@ -326,10 +340,10 @@ const HAND_LANDMARK_HTML = `
 
           const stream = await getUserMediaCompat({
             video: {
-              facingMode: 'user',
-              width: LOW_END_MODE ? { ideal: 320, max: 320 } : { ideal: 640 },
-              height: LOW_END_MODE ? { ideal: 240, max: 240 } : { ideal: 480 },
-              frameRate: LOW_END_MODE ? { ideal: 15, max: 15 } : { ideal: 24, max: 24 }
+              facingMode: '${facingMode}',
+              width: { ideal: VIDEO_WIDTH, max: VIDEO_WIDTH },
+              height: { ideal: VIDEO_HEIGHT, max: VIDEO_HEIGHT },
+              frameRate: { ideal: TARGET_FPS, max: VIDEO_MAX_FPS }
             },
             audio: false
           });
@@ -388,13 +402,17 @@ const HAND_LANDMARK_HTML = `
   </body>
 </html>
 `;
+}
 
-export default function HandLandmarkWebView({ onLandmarks }: HandLandmarkWebViewProps) {
+export default function HandLandmarkWebView({ onLandmarks, cameraFacing = 'front' }: HandLandmarkWebViewProps) {
+  const html = buildHandLandmarkHtml(cameraFacing);
+
   return (
     <View style={styles.container}>
       <WebView
+        key={cameraFacing}
         originWhitelist={["*"]}
-        source={{ html: HAND_LANDMARK_HTML, baseUrl: 'https://localhost' }}
+        source={{ html, baseUrl: 'https://localhost' }}
         javaScriptEnabled
         allowsInlineMediaPlayback
         mediaPlaybackRequiresUserAction={false}

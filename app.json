@@ -37,6 +37,15 @@
     "plugins": [
       "expo-asset",
       [
+        "expo-build-properties",
+        {
+          "android": {
+            "compileSdkVersion": 35,
+            "targetSdkVersion": 35
+          }
+        }
+      ],
+      [
         "react-native-vision-camera",
         {
           "cameraPermissionText": "We need camera access to detect sign language landmarks in real time.",

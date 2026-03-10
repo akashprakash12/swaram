@@ -4,6 +4,8 @@ import { HandLandmarkMessage } from '../types/landmarks';
 import HandLandmarkWebView from './HandLandmarkWebView';
 import NativeLandmarkCamera from './NativeLandmarkCamera';
 
+type CameraFacing = 'front' | 'back';
+
 type CameraFullScreenProps = {
   visible: boolean;
   onClose: () => void;
@@ -58,18 +60,27 @@ export default function CameraFullScreen({
   inferenceError,
 }: CameraFullScreenProps) {
   const [isPanelExpanded, setIsPanelExpanded] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<CameraFacing>('front');
+
+  const toggleCamera = () => {
+    setCameraFacing((prev) => (prev === 'front' ? 'back' : 'front'));
+  };
 
   return (
     <Modal visible={visible} animationType="fade" onRequestClose={onClose}>
       <View style={styles.container}>
         <View style={styles.header}>
+          <TouchableOpacity onPress={toggleCamera} style={styles.switchButton}>
+            <Text style={styles.closeText}>{cameraFacing === 'front' ? 'Back Cam' : 'Front Cam'}</Text>
+          </TouchableOpacity>
           <TouchableOpacity onPress={onClose} style={styles.closeButton}>
             <Text style={styles.closeText}>Close</Text>
           </TouchableOpacity>
         </View>
         <NativeLandmarkCamera
+          cameraFacing={cameraFacing}
           onLandmarks={onLandmarks}
-          fallback={<HandLandmarkWebView onLandmarks={onLandmarks} />}
+          fallback={<HandLandmarkWebView onLandmarks={onLandmarks} cameraFacing={cameraFacing} />}
         />
 
         <View style={styles.panelShell}>
@@ -126,9 +137,18 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 48,
     left: 16,
+    right: 16,
     zIndex: 10,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
   },
   closeButton: {
+    backgroundColor: 'rgba(0,0,0,0.6)',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+  },
+  switchButton: {
     backgroundColor: 'rgba(0,0,0,0.6)',
     paddingHorizontal: 12,
     paddingVertical: 8,

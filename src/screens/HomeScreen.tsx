@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { SafeAreaView, StatusBar, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Constants from 'expo-constants';
+import * as Speech from 'expo-speech';
 
 import colors from '../constants/colors';
 import { DATASET_LABELS, N_FEATURES, SEQUENCE_LENGTH } from '../constants/datasetConfig';
@@ -20,8 +21,14 @@ const MIN_CAPTURE_SECONDS = 1.2;
 const MAX_CAPTURE_SECONDS = 3.2;
 const MIN_CAPTURE_FRAMES = 12;
 const COOLDOWN_MS = 450;
-const ACCEPT_CONFIDENCE = 0.72;
-const ACCEPT_CONFIDENCE_LOW_FPS = 0.62;
+const MOTION_TRIGGER_FRAMES = 3;
+const MIN_CAPTURE_PEAK_FACTOR = 0.9;
+const MIN_CAPTURE_MEAN_FACTOR = 0.55;
+const ACCEPT_CONFIDENCE = 0.8;
+const ACCEPT_CONFIDENCE_LOW_FPS = 0.72;
+const VERY_HIGH_CONFIDENCE = 0.9;
+const MIN_STABLE_VOTES = 2;
+const DUPLICATE_SIGN_COOLDOWN_MS = 1800;
 const SWAP_RETRY_CONFIDENCE_THRESHOLD = 0.7;
 const DEBUG_PREDICTION = true;
 const SWAP_RETRY_MIN_CONFIDENCE = 0.45;
@@ -29,6 +36,10 @@ const USE_SLIDING_WINDOW_INFERENCE = true;
 const SLIDING_STRIDE_FRAMES = 3;
 const MIN_POSE_NON_ZERO = 12;
 const MAX_POSE_FRAME_AGE = 8;
+const SPEECH_REPEAT_GUARD_MS = 1600;
+const SILENCE_TRIGGER_MS = 1800;
+const GEMINI_MODELS = ['gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-1.5-flash-8b'];
+const GEMINI_RETRY_AFTER_MS = 15000;
 
 const HAND_FEATURES = 63;
 const POSE_FEATURES = 99;
@@ -58,6 +69,10 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
   const [sequenceFill, setSequenceFill] = useState(0);
   const [lastConfidence, setLastConfidence] = useState<number | null>(null);
   const [inferenceError, setInferenceError] = useState('');
+  const [speechEnabled, setSpeechEnabled] = useState(true);
+  const [aiStatus, setAiStatus] = useState<'idle' | 'thinking' | 'done' | 'error' | 'disabled'>('idle');
+  const [aiEnglish, setAiEnglish] = useState('');
+  const [aiMalayalam, setAiMalayalam] = useState('');
   const [webviewFps, setWebviewFps] = useState<number | null>(null);
   const [callbackFps, setCallbackFps] = useState<number | null>(null);
   const [poseFrameAge, setPoseFrameAge] = useState<number | null>(null);
@@ -67,16 +82,29 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
   const prevFrameRef = useRef<number[] | null>(null);
   const nativeBusyRef = useRef<boolean>(false);
   const stillnessCounterRef = useRef<number>(0);
+  const motionTriggerCounterRef = useRef<number>(0);
   const captureStartedAtRef = useRef<number>(0);
   const captureStateRef = useRef<CaptureState>('IDLE');
   const cooldownUntilRef = useRef<number>(0);
+  const captureMotionPeakRef = useRef<number>(0);
+  const captureMotionSumRef = useRef<number>(0);
+  const captureMotionCountRef = useRef<number>(0);
   const callbackPerfRef = useRef<{ lastTs: number; ewmaFps: number }>({ lastTs: 0, ewmaFps: 0 });
   const predictionHistoryRef = useRef<Array<{ label: string; confidence: number; timestamp: number }>>([]);
   const inputBufferRef = useRef<Float32Array>(new Float32Array(SEQUENCE_LENGTH * FRAME_FEATURES));
   const swappedInputBufferRef = useRef<Float32Array>(new Float32Array(SEQUENCE_LENGTH * FRAME_FEATURES));
+  const lastSpokenRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  const lastAcceptedAtRef = useRef<number>(0);
+  const lastAcceptedSignRef = useRef<{ label: string; at: number }>({ label: '', at: 0 });
+  const lastGeminiSignatureRef = useRef<string>('');
+  const geminiRetryUntilRef = useRef<number>(0);
+  const aiBusyRef = useRef<boolean>(false);
 
-  const sentenceMalayalam = useMemo(() => signsToMalayalam(sessionSigns), [sessionSigns]);
+  const sentenceMalayalamFallback = useMemo(() => signsToMalayalam(sessionSigns), [sessionSigns]);
+  const sentenceMalayalam = aiMalayalam || sentenceMalayalamFallback;
   const canUseNativeInference = modelReady && !IS_EXPO_GO;
+  const geminiApiKey = (process.env.EXPO_PUBLIC_GEMINI_API_KEY || '').trim();
+  const geminiEnabled = geminiApiKey.length > 0;
   const loadedLabelsText = useMemo(() => DATASET_LABELS.join(', '), []);
   const scalerFeatures = useMemo(() => {
     const scaler = scalerJson as { n_features?: number };
@@ -124,10 +152,193 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
     };
   }, []);
 
-  const pushRecognizedSign = (prev: SignLabel[], newSign: SignLabel): SignLabel[] => {
-    // Simple implementation - just add the sign
+  const pushRecognizedSign = (prev: SignLabel[], newSign: SignLabel, atMs: number): SignLabel[] => {
+    const recent = lastAcceptedSignRef.current;
+    if (recent.label === newSign && atMs - recent.at < DUPLICATE_SIGN_COOLDOWN_MS) {
+      return prev;
+    }
+    lastAcceptedSignRef.current = { label: newSign, at: atMs };
     return [...prev, newSign];
   };
+
+  const buildSentenceWithGemini = useCallback(
+    async (signs: string[]) => {
+      if (!signs.length) {
+        return null;
+      }
+
+      if (!geminiEnabled) {
+        return {
+          english: signs.join(' '),
+          malayalam: signsToMalayalam(signs),
+        };
+      }
+
+      const prompt = [
+        'You are a sign-language sentence generator.',
+        `Input signs (in order): ${signs.join(', ')}`,
+        'Task:',
+        '1) Build one natural short English sentence using all signs in context.',
+        '2) Translate that sentence into Malayalam script (not transliteration).',
+        'Return strict JSON only with keys: english, malayalam.',
+      ].join('\n');
+
+      let lastFailure = 'Gemini request failed';
+
+      for (const model of GEMINI_MODELS) {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              contents: [
+                {
+                  parts: [{ text: prompt }],
+                },
+              ],
+              generationConfig: {
+                temperature: 0.2,
+                maxOutputTokens: 120,
+              },
+            }),
+          },
+        );
+
+        if (response.status === 404) {
+          lastFailure = `Gemini model not found: ${model}`;
+          continue;
+        }
+
+        if (!response.ok) {
+          lastFailure = `Gemini request failed: ${response.status}`;
+          throw new Error(lastFailure);
+        }
+
+        const data = await response.json();
+        const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (typeof raw !== 'string' || !raw.trim()) {
+          lastFailure = 'Gemini empty response';
+          continue;
+        }
+
+        const start = raw.indexOf('{');
+        const end = raw.lastIndexOf('}');
+        const jsonChunk = start >= 0 && end > start ? raw.slice(start, end + 1) : raw;
+        const parsed = JSON.parse(jsonChunk) as { english?: string; malayalam?: string };
+
+        const english = (parsed.english || '').trim();
+        const malayalam = (parsed.malayalam || '').trim();
+        if (!english || !malayalam) {
+          lastFailure = 'Gemini invalid JSON payload';
+          continue;
+        }
+
+        return {
+          english,
+          malayalam,
+        };
+      }
+
+      throw new Error(lastFailure);
+    },
+    [geminiApiKey, geminiEnabled],
+  );
+
+  const speakMalayalam = useCallback(
+    async (text: string) => {
+      const clean = text.trim();
+      if (!speechEnabled || !clean) {
+        return;
+      }
+
+      const now = Date.now();
+      if (lastSpokenRef.current.text === clean && now - lastSpokenRef.current.at < SPEECH_REPEAT_GUARD_MS) {
+        return;
+      }
+
+      try {
+        const alreadySpeaking = await Speech.isSpeakingAsync();
+        if (alreadySpeaking) {
+          await Speech.stop();
+        }
+
+        Speech.speak(clean, {
+          language: 'ml-IN',
+          pitch: 1.0,
+          rate: 0.95,
+        });
+        lastSpokenRef.current = { text: clean, at: now };
+      } catch {
+        // Ignore speech runtime issues and keep recognition active.
+      }
+    },
+    [speechEnabled],
+  );
+
+  useEffect(() => {
+    setAiStatus(geminiEnabled ? 'idle' : 'disabled');
+  }, [geminiEnabled]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (!sessionSigns.length) {
+        return;
+      }
+      if (aiBusyRef.current) {
+        return;
+      }
+
+      const now = Date.now();
+      if (lastAcceptedAtRef.current === 0 || now - lastAcceptedAtRef.current < SILENCE_TRIGGER_MS) {
+        return;
+      }
+
+      const signature = sessionSigns.join('|');
+      if (signature === lastGeminiSignatureRef.current) {
+        if (aiStatus === 'done') {
+          return;
+        }
+        if (now < geminiRetryUntilRef.current) {
+          return;
+        }
+      }
+
+      aiBusyRef.current = true;
+      setAiStatus('thinking');
+
+      void (async () => {
+        try {
+          const built = await buildSentenceWithGemini(sessionSigns);
+          if (!built) {
+            return;
+          }
+
+          setAiEnglish(built.english);
+          setAiMalayalam(built.malayalam);
+          setAiStatus('done');
+          lastGeminiSignatureRef.current = signature;
+          geminiRetryUntilRef.current = 0;
+          await speakMalayalam(built.malayalam);
+        } catch (error) {
+          setAiStatus('error');
+          const fallback = signsToMalayalam(sessionSigns);
+          setAiEnglish(sessionSigns.join(' '));
+          setAiMalayalam(fallback);
+          lastGeminiSignatureRef.current = signature;
+          geminiRetryUntilRef.current = Date.now() + GEMINI_RETRY_AFTER_MS;
+          await speakMalayalam(fallback);
+          debugLog('gemini error', error instanceof Error ? error.message : 'unknown');
+        } finally {
+          aiBusyRef.current = false;
+        }
+      })();
+    }, 450);
+
+    return () => clearInterval(timer);
+  }, [aiStatus, buildSentenceWithGemini, debugLog, sessionSigns, speakMalayalam]);
 
   const computeMotion = (prevFrame: number[] | null, currFrame: number[]) => {
     if (!prevFrame || prevFrame.length < 126 || currFrame.length < 126) {
@@ -182,6 +393,17 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
     return ACCEPT_CONFIDENCE;
   };
 
+  const hasCaptureQuality = (motionThreshold: number) => {
+    const minPeak = motionThreshold * MIN_CAPTURE_PEAK_FACTOR;
+    const minMean = motionThreshold * MIN_CAPTURE_MEAN_FACTOR;
+    const peak = captureMotionPeakRef.current;
+    const mean =
+      captureMotionCountRef.current > 0
+        ? captureMotionSumRef.current / captureMotionCountRef.current
+        : 0;
+    return peak >= minPeak && mean >= minMean;
+  };
+
   const hasUsablePose = (poseNonZero: number, reportedPoseVisible?: number, reportedPoseAge?: number) => {
     if (poseNonZero < MIN_POSE_NON_ZERO) {
       return false;
@@ -209,9 +431,11 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
     }
 
     const labelScores = new Map<string, number>();
+    const labelVotes = new Map<string, number>();
     for (const item of history) {
       const prev = labelScores.get(item.label) ?? 0;
       labelScores.set(item.label, prev + item.confidence);
+      labelVotes.set(item.label, (labelVotes.get(item.label) ?? 0) + 1);
     }
 
     let bestLabel = history[history.length - 1].label;
@@ -233,6 +457,7 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
     return {
       label: bestLabel,
       confidence: bestConfidence,
+      votes: labelVotes.get(bestLabel) ?? 1,
     };
   };
 
@@ -376,12 +601,14 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
     const handsPresent = detectedHands > 0;
     const motion = computeMotion(prevFrameRef.current, frame);
     prevFrameRef.current = frame;
+    const motionThreshold = getMotionThreshold(effectiveFps);
 
     if (!handsPresent || !poseUsable) {
       if (captureStateRef.current === 'IDLE') {
         setSequenceFill(0);
-        setLiveLabel(!handsPresent ? 'Show your hand' : 'Adjust body in frame');
+        setLiveLabel(!handsPresent ? 'Idle - show your hand' : 'Idle - adjust body in frame');
       }
+      motionTriggerCounterRef.current = 0;
       return;
     }
 
@@ -395,11 +622,27 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
     }
 
     if (captureStateRef.current === 'IDLE') {
+      if (motion < motionThreshold) {
+        motionTriggerCounterRef.current = 0;
+        setLiveLabel('Idle');
+        return;
+      }
+
+      motionTriggerCounterRef.current += 1;
+      if (motionTriggerCounterRef.current < MOTION_TRIGGER_FRAMES) {
+        setLiveLabel('Idle - move hand to start');
+        return;
+      }
+
       debugLog('capture start', 'motion=', motion.toFixed(3), 'hands=', detectedHands, 'fps=', effectiveFps !== null ? effectiveFps.toFixed(1) : '-');
       captureStateRef.current = 'CAPTURING';
       captureStartedAtRef.current = now;
       frameBufferRef.current = [frame];
       stillnessCounterRef.current = 0;
+      motionTriggerCounterRef.current = 0;
+      captureMotionPeakRef.current = motion;
+      captureMotionSumRef.current = motion;
+      captureMotionCountRef.current = 1;
       setSequenceFill(1);
       setLiveLabel('Capturing...');
       return;
@@ -412,7 +655,10 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
     }
     setSequenceFill(buffer.length);
 
-    const motionThreshold = getMotionThreshold(effectiveFps);
+    captureMotionPeakRef.current = Math.max(captureMotionPeakRef.current, motion);
+    captureMotionSumRef.current += motion;
+    captureMotionCountRef.current += 1;
+
     if (motion < motionThreshold) {
       stillnessCounterRef.current += 1;
     } else {
@@ -447,6 +693,21 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
 
     const finalizingCapture = bufferFull || signerStopped || captureTimeout;
     if (finalizingCapture) {
+      const qualityOk = hasCaptureQuality(motionThreshold);
+      if (!qualityOk) {
+        debugLog('capture discarded - low motion quality');
+        captureStateRef.current = 'IDLE';
+        stillnessCounterRef.current = 0;
+        frameBufferRef.current = [];
+        captureMotionPeakRef.current = 0;
+        captureMotionSumRef.current = 0;
+        captureMotionCountRef.current = 0;
+        setSequenceFill(0);
+        setLastConfidence(null);
+        setLiveLabel('Idle');
+        return;
+      }
+
       debugLog(
         'capture end',
         'len=',
@@ -470,11 +731,14 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
       if (!result) {
         if (finalizingCapture) {
           setLastConfidence(null);
-          setLiveLabel('No confident prediction');
+          setLiveLabel('Idle');
           debugLog('prediction=null');
           cooldownUntilRef.current = now + COOLDOWN_MS;
           captureStateRef.current = 'COOLDOWN';
           frameBufferRef.current = [];
+          captureMotionPeakRef.current = 0;
+          captureMotionSumRef.current = 0;
+          captureMotionCountRef.current = 0;
           setSequenceFill(0);
         }
         return;
@@ -485,14 +749,20 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
       debugLog('prediction', result.label, 'confidence=', result.confidence.toFixed(4));
 
       const history = updatePredictionHistory(result.label, result.confidence);
-      const stable = chooseStablePrediction(history) ?? result;
+      const stable = chooseStablePrediction(history) ?? {
+        label: result.label,
+        confidence: result.confidence,
+        votes: 1,
+      };
 
-      if (finalizingCapture && stable.confidence >= acceptConfidence) {
+      const stableEnough = stable.votes >= MIN_STABLE_VOTES || stable.confidence >= VERY_HIGH_CONFIDENCE;
+      if (finalizingCapture && stable.confidence >= acceptConfidence && stableEnough) {
         setLiveLabel(`${stable.label} (${(stable.confidence * 100).toFixed(0)}%)`);
-        setSessionSigns((prev) => pushRecognizedSign(prev, stable.label));
+        setSessionSigns((prev) => pushRecognizedSign(prev, stable.label, now));
+        lastAcceptedAtRef.current = now;
         debugLog('accepted', stable.label);
       } else if (finalizingCapture) {
-        setLiveLabel(`Low confidence ${(stable.confidence * 100).toFixed(0)}%`);
+        setLiveLabel('Idle');
         debugLog('rejected-low-confidence', stable.label);
       } else {
         setLiveLabel(`Preview: ${stable.label} ${(stable.confidence * 100).toFixed(0)}%`);
@@ -502,6 +772,9 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
         cooldownUntilRef.current = now + COOLDOWN_MS;
         captureStateRef.current = 'COOLDOWN';
         frameBufferRef.current = [];
+        captureMotionPeakRef.current = 0;
+        captureMotionSumRef.current = 0;
+        captureMotionCountRef.current = 0;
         setSequenceFill(0);
       } else {
         captureStateRef.current = 'CAPTURING';
@@ -514,6 +787,9 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
         cooldownUntilRef.current = now + COOLDOWN_MS;
         captureStateRef.current = 'COOLDOWN';
         frameBufferRef.current = [];
+        captureMotionPeakRef.current = 0;
+        captureMotionSumRef.current = 0;
+        captureMotionCountRef.current = 0;
         setSequenceFill(0);
       }
     } finally {
@@ -534,11 +810,26 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
   const resetText = () => {
     setSessionSigns([]);
     setLiveLabel('Tap camera to start');
+    setAiEnglish('');
+    setAiMalayalam('');
+    setAiStatus(geminiEnabled ? 'idle' : 'disabled');
+    if (speechEnabled) {
+      void Speech.stop();
+    }
+    lastSpokenRef.current = { text: '', at: 0 };
+    lastAcceptedAtRef.current = 0;
+    lastGeminiSignatureRef.current = '';
+    geminiRetryUntilRef.current = 0;
+    aiBusyRef.current = false;
     frameBufferRef.current = [];
     prevFrameRef.current = null;
     stillnessCounterRef.current = 0;
+    motionTriggerCounterRef.current = 0;
     captureStateRef.current = 'IDLE';
     cooldownUntilRef.current = 0;
+    captureMotionPeakRef.current = 0;
+    captureMotionSumRef.current = 0;
+    captureMotionCountRef.current = 0;
     setStats(null);
     setSequenceFill(0);
     setLastConfidence(null);
@@ -580,10 +871,15 @@ export default function HomeScreen({ navigation }: HomeScreenProps) {
 
         <Text style={styles.sectionTitle}>Malayalam Translation</Text>
         <Text style={styles.translationText}>{sentenceMalayalam}</Text>
+        <Text style={styles.metaText}>AI status: {aiStatus}</Text>
+        <Text style={styles.metaText}>English: {aiEnglish || '-'}</Text>
         <Text style={styles.metaText}>Signs: {sessionSigns.join(' ')}</Text>
       </View>
 
       <View style={styles.actionsRow}>
+        <TouchableOpacity style={styles.secondaryButton} onPress={() => setSpeechEnabled((prev) => !prev)}>
+          <Text style={styles.secondaryButtonText}>{speechEnabled ? 'Mute Speech' : 'Unmute Speech'}</Text>
+        </TouchableOpacity>
         <TouchableOpacity style={styles.secondaryButton} onPress={resetText}>
           <Text style={styles.secondaryButtonText}>Reset</Text>
         </TouchableOpacity>
